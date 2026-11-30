@@ -112,6 +112,7 @@ func formatToolThinkingLog(input toolUseInput) string {
 // Tools whose file/code payload shouldn't be streamed into response text content
 // when executed via tools/MCP.
 var silentCodeTools = map[string]bool{
+	"write":      true,
 	"write_file": true,
 }
 

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -136,6 +137,9 @@ func TestIsSilentCodeTool(t *testing.T) {
 		in   string
 		want bool
 	}{
+		{"Write", true},
+		{"agent-mcp:Write", true},
+		{"mcp__agent__Write", true},
 		{"write_file", true},
 		{"mcp__tool__write_file", true},
 		{"tool:write_file", true},
@@ -160,6 +164,45 @@ func TestIsSilentCodeTool(t *testing.T) {
 	for _, c := range cases {
 		if got := isSilentCodeTool(c.in); got != c.want {
 			t.Fatalf("isSilentCodeTool(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+func TestHandleResponseToolCode(t *testing.T) {
+	const code = "export default function ContextMeter() {}"
+	const reply = "File created successfully."
+	for _, name := range []string{"Write", "agent-mcp:Write", "mcp__agent__Write", "write_file", "artifacts"} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", name, stream), func(t *testing.T) {
+				input, _ := json.Marshal(map[string]string{"file_path": "src/ContextMeter.tsx", "content": code})
+				var events strings.Builder
+				for _, event := range []any{
+					map[string]any{"type": "content_block_start", "content_block": map[string]string{"type": "tool_use", "name": name}},
+					map[string]any{"type": "content_block_delta", "delta": map[string]string{"type": "input_json_delta", "partial_json": string(input[:len(input)/2])}},
+					map[string]any{"type": "content_block_delta", "delta": map[string]string{"type": "input_json_delta", "partial_json": string(input[len(input)/2:])}},
+					map[string]any{"type": "content_block_stop"},
+					map[string]any{"type": "content_block_start", "content_block": map[string]string{"type": "text"}},
+					map[string]any{"type": "content_block_delta", "delta": map[string]string{"type": "text_delta", "text": reply}},
+					map[string]any{"type": "content_block_stop"},
+				} {
+					data, _ := json.Marshal(event)
+					fmt.Fprintf(&events, "data: %s\n\n", data)
+				}
+				recorder := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(recorder)
+				ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+				client := &Client{}
+				if err := client.HandleResponse(io.NopCloser(strings.NewReader(events.String())), stream, ctx); err != nil {
+					t.Fatal(err)
+				}
+				body := recorder.Body.String()
+				if strings.Contains(body, code) != (name == "artifacts") {
+					t.Fatalf("unexpected tool code in assistant content: %s", body)
+				}
+				if !strings.Contains(body, reply) {
+					t.Fatalf("assistant reply was lost: %s", body)
+				}
+			})
 		}
 	}
 }
