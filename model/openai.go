@@ -234,7 +234,7 @@ func noStreamToolResponseWithReasoning(text string, reasoning string, calls []To
 	if v, ok := gc.Get("PromptTokens"); ok {
 		promptTokens, _ = v.(int)
 	}
-	completionTokens := utils.EstimateCompletionTokens(text + reasoning)
+	completionTokens := utils.EstimateCompletionTokens(text, reasoning)
 	openAIResp := &OpenAIResponse{
 		ID:      uuid.New().String(),
 		Object:  "chat.completion",
@@ -358,7 +358,7 @@ func noStreamResponseWithReasoning(text string, reasoning string, gc *gin.Contex
 	if v, ok := gc.Get("PromptTokens"); ok {
 		promptTokens, _ = v.(int)
 	}
-	completionTokens := utils.EstimateCompletionTokens(text + reasoning)
+	completionTokens := utils.EstimateCompletionTokens(text, reasoning)
 	openAIResp := &OpenAIResponse{
 		ID:      uuid.New().String(),
 		Object:  "chat.completion",

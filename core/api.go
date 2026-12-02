@@ -2,6 +2,7 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"claude2api/config"
 	"claude2api/logger"
 	"claude2api/model"
@@ -981,7 +982,7 @@ func (c *Client) HandleResponse(body io.ReadCloser, stream bool, gc *gin.Context
 	scanner := bufio.NewScanner(body)
 	// SSE lines can be very large (artifacts / long code blocks); the default
 	// 64KB buffer aborts mid-stream with "token too long"
-	scanner.Buffer(make([]byte, 0, 1024*1024), 10*1024*1024)
+	scanner.Buffer(make([]byte, 32*1024), 10*1024*1024)
 	clientDone := gc.Request.Context().Done()
 
 	var timedOut, approvalAbort atomic.Bool
@@ -1005,8 +1006,8 @@ func (c *Client) HandleResponse(body io.ReadCloser, stream bool, gc *gin.Context
 	}()
 
 	// Keep track of the full response for the final message
-	res_all_text := ""
-	res_reasoning_text := ""
+	var res_all_text strings.Builder
+	var res_reasoning_text strings.Builder
 	partial_json_shown := false
 	languageStr := "md"
 	// Holds back a leading ```toolcall block so it streams as tool_calls, not
@@ -1029,26 +1030,26 @@ func (c *Client) HandleResponse(body io.ReadCloser, stream bool, gc *gin.Context
 	// return, which would otherwise leave the dashboard showing Out ↓ = 0 even
 	// though content was streamed.
 	defer func() {
-		gc.Set("CompletionTokens", utils.EstimateCompletionTokens(res_all_text+res_reasoning_text))
+		gc.Set("CompletionTokens", utils.EstimateCompletionTokens(res_all_text.String(), res_reasoning_text.String()))
 	}()
 scan:
 	for scanner.Scan() {
 		select {
 		case <-clientDone:
 			// 客户端已断开连接，清理资源并退出
-			logger.Warn("Client closed connection mid-stream (%d bytes text, %d bytes reasoning), event types: %v", len(res_all_text), len(res_reasoning_text), seenTypes)
+			logger.Warn("Client closed connection mid-stream (%d bytes text, %d bytes reasoning), event types: %v", res_all_text.Len(), res_reasoning_text.Len(), seenTypes)
 			return nil
 		default:
 			// 继续处理响应
 		}
-		line := scanner.Text()
+		line := scanner.Bytes()
 		// logger.Info(fmt.Sprintf("Claude SSE line: %s", line))
-		if !strings.HasPrefix(line, "data: ") {
+		if !bytes.HasPrefix(line, []byte("data: ")) {
 			continue
 		}
 		data := line[6:]
 		var event ResponseEvent
-		if err := json.Unmarshal([]byte(data), &event); err == nil {
+		if err := json.Unmarshal(data, &event); err == nil {
 			key := event.Type
 			if event.Delta.Type != "" {
 				key += "/" + event.Delta.Type
@@ -1060,7 +1061,7 @@ scan:
 			}
 
 			if event.Type == "error" && event.Error.Message != "" {
-				if res_all_text != "" {
+				if res_all_text.Len() != 0 {
 					// Content was already streamed to the client; append the
 					// error message rather than failing the whole request
 					model.ReturnOpenAIResponse("\n\n"+event.Error.Message, stream, gc)
@@ -1109,7 +1110,7 @@ scan:
 								out = "\n```" + languageStr + "\n" + out
 								partial_json_shown = true
 							}
-							res_all_text += out
+							res_all_text.WriteString(out)
 							if stream {
 								model.ReturnOpenAIResponse(out, stream, gc)
 							}
@@ -1122,7 +1123,7 @@ scan:
 				if partial_json_shown {
 					closeCode := "\n```\n"
 					partial_json_shown = false
-					res_all_text += closeCode
+					res_all_text.WriteString(closeCode)
 					if stream {
 						model.ReturnOpenAIResponse(closeCode, stream, gc)
 					}
@@ -1133,14 +1134,14 @@ scan:
 				res_text := event.Delta.Text
 				if newTextBlock {
 					newTextBlock = false
-					if sep := textBlockSeparator(res_all_text, res_text); sep != "" {
-						res_all_text += sep
+					if sep := textBlockSeparator(res_all_text.String(), res_text); sep != "" {
+						res_all_text.WriteString(sep)
 						if stream {
 							toolFilter.Feed(sep, stream, gc)
 						}
 					}
 				}
-				res_all_text += res_text
+				res_all_text.WriteString(res_text)
 				if !stream {
 					continue
 				}
@@ -1149,7 +1150,7 @@ scan:
 			}
 			if event.Delta.Type == "thinking_delta" {
 				reasoning := event.Delta.THINKING
-				res_reasoning_text += reasoning
+				res_reasoning_text.WriteString(reasoning)
 				if !stream {
 					continue
 				}
@@ -1165,7 +1166,7 @@ scan:
 				if summary == "" {
 					continue
 				}
-				res_reasoning_text += summary
+				res_reasoning_text.WriteString(summary)
 				if !stream {
 					continue
 				}
@@ -1191,7 +1192,7 @@ scan:
 				if !toolLogEmitted {
 					if logMsg := formatToolThinkingLog(input); logMsg != "" {
 						tText := logMsg + "\n"
-						res_reasoning_text += tText
+						res_reasoning_text.WriteString(tText)
 						if stream {
 							model.ReturnOpenAIReasoningResponse(tText, stream, gc)
 						}
@@ -1223,7 +1224,7 @@ scan:
 					out = "\n```" + languageStr + "\n" + out
 					partial_json_shown = true
 				}
-				res_all_text += out
+				res_all_text.WriteString(out)
 				pendingJSON = ""
 				if stream {
 					model.ReturnOpenAIResponse(out, stream, gc)
@@ -1242,7 +1243,7 @@ scan:
 		if timedOut.Load() {
 			logger.Warn("Upstream SSE stream timed out (no data for 90s)")
 		}
-		if res_all_text == "" && res_reasoning_text == "" {
+		if res_all_text.Len() == 0 && res_reasoning_text.Len() == 0 {
 			if approvalAbort.Load() {
 				if approvalTool != "" {
 					return fmt.Errorf("%w (tool %q)", ErrMCPApproval, approvalTool)
@@ -1261,7 +1262,7 @@ scan:
 				note = "\n\n[claude2api error] An MCP tool requires approval on claude.ai. Enable \"Always allow\" for it and retry."
 			}
 		}
-		res_all_text += note
+		res_all_text.WriteString(note)
 		if stream {
 			toolFilter.Finish(gc)
 			filterFinished = true
@@ -1270,11 +1271,11 @@ scan:
 	}
 	// Nothing parsed out of the stream: log the event types seen so an empty
 	// response (Out ↓ = 0) can be diagnosed without re-enabling the SSE dump.
-	if res_all_text == "" && res_reasoning_text == "" {
+	if res_all_text.Len() == 0 && res_reasoning_text.Len() == 0 {
 		logger.Warn("Upstream sent no usable content (stream=%t), event types: %v", stream, seenTypes)
 	}
 	if !stream {
-		model.ResponseWithTools(res_all_text, res_reasoning_text, stream, !c.toolsDisabled, gc)
+		model.ResponseWithTools(res_all_text.String(), res_reasoning_text.String(), stream, !c.toolsDisabled, gc)
 	} else {
 		// Flush any held-back text/toolcall block, then the end marker.
 		if !filterFinished {

@@ -432,6 +432,8 @@ func handleChatRequest(c *gin.Context, session *config.SessionInfo, model string
 	// Capture the real user prompt for the dashboard before the big-context path
 	// below overwrites processor.Prompt with the "immerse yourself" instruction.
 	preview := firstUserText(processor)
+	// Keep the original prompt intact when another account must retry.
+	prompt := processor.Prompt.String()
 
 	// Record this attempt in the dashboard's recent-request log no matter which
 	// path the function takes, so the list reflects failures too.
@@ -450,7 +452,7 @@ func handleChatRequest(c *gin.Context, session *config.SessionInfo, model string
 		// Describe client functions in the prompt so the model can return a
 		// toolcall block. Claude's built-in tools go in the upstream tool list.
 		if p := core.ToolPrompt(tools); p != "" {
-			processor.Prompt.WriteString(p)
+			prompt += p
 		}
 	}
 	claudeClient.SetTools(tools, clientToolsEnabled, builtinTools)
@@ -479,9 +481,11 @@ func handleChatRequest(c *gin.Context, session *config.SessionInfo, model string
 	}
 
 	// Handle large context if needed
-	if processor.Prompt.Len() > config.ConfigInstance.MaxChatHistoryLength {
-		claudeClient.SetBigContext(processor.Prompt.String())
-		processor.ResetForBigContext()
+	if len(prompt) > config.ConfigInstance.MaxChatHistoryLength {
+		claudeClient.SetBigContext(prompt)
+		contextProcessor := utils.NewChatRequestProcessor()
+		contextProcessor.ResetForBigContext()
+		prompt = contextProcessor.Prompt.String()
 		logger.Info("Prompt length exceeds max limit (%d), using file context", config.ConfigInstance.MaxChatHistoryLength)
 	}
 
@@ -489,7 +493,7 @@ func handleChatRequest(c *gin.Context, session *config.SessionInfo, model string
 	// mirroring the browser payload (halves upstream requests per message).
 	// The call returns the real conversation ID it created, which ChatDelete
 	// cleanup must use (a guessed ID would delete nothing).
-	conversationID, statusCode, err := claudeClient.SendMessageWithCreate(processor.Prompt.String(), stream, c)
+	conversationID, statusCode, err := claudeClient.SendMessageWithCreate(prompt, stream, c)
 	if err != nil {
 		logger.Error("Failed to send message: %v", err)
 		if errors.Is(err, core.ErrMCPApproval) {

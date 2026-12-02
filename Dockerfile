@@ -14,13 +14,14 @@ RUN go mod download
 COPY . .  
 
 # Build the application  
-RUN CGO_ENABLED=0 GOOS=linux go build -o main ./main.go  
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o main .
 
 # Create a minimal production image  
 FROM alpine:latest  
 
 # Create app directory and set permissions  
 WORKDIR /app  
+ENV GIN_MODE=release
 COPY --from=build /app/main .  
 
 # Command to run the executable  

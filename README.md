@@ -31,6 +31,23 @@ Each Claude account can process one chat completion at a time. Regular API reque
 
 ## 🚀 Deployment Options
 
+### Resource usage
+
+The Docker build strips debug symbols and uses Gin release mode. Streaming
+responses grow their buffers as needed (32 KiB initially, up to 10 MiB per SSE
+line). Prompt processing avoids an unused full copy, and token estimates count
+words without allocating a word list. Account retries preserve the original
+prompt, including large context and client tool definitions.
+
+For a synthetic response with 4,096 text deltas, local benchmarks reduced total
+allocation per operation from about 113 MB to 3.5 MB (about 97%). This measures
+allocation traffic, not peak RAM, upstream latency, token usage, or hosting bills.
+Run the benchmarks on your deployment hardware with:
+
+```bash
+GIN_MODE=release go test ./core ./utils -run '^$' -bench 'Benchmark(LongResponse|EstimateTokens)$' -benchmem
+```
+
 ### Docker
 
 ```bash
