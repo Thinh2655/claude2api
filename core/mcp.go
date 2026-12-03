@@ -120,14 +120,14 @@ func ClearMCPCache() {
 
 // AttachMCPTools fetches configured remote MCP tools for the current organization
 // and appends them to the upstream tools list if EnableMCP is enabled.
-func (c *Client) AttachMCPTools() {
+func (c *Client) AttachMCPTools() []string {
 	if !config.ConfigInstance.MCPEnabled() || c.orgID == "" {
-		return
+		return nil
 	}
 
 	mcpTools := c.getOrFetchMCPTools(c.orgID)
 	if len(mcpTools) == 0 {
-		return
+		return nil
 	}
 
 	currentTools, _ := c.defaultAttrs["tools"].([]map[string]interface{})
@@ -135,6 +135,13 @@ func (c *Client) AttachMCPTools() {
 	combined = append(combined, currentTools...)
 	combined = append(combined, mcpTools...)
 	c.defaultAttrs["tools"] = combined
+	urls := make([]string, 0, len(mcpTools))
+	for _, tool := range mcpTools {
+		if raw, ok := tool["mcp_server_url"].(string); ok && raw != "" {
+			urls = append(urls, raw)
+		}
+	}
+	return urls
 }
 
 func (c *Client) getOrFetchMCPTools(orgID string) []map[string]interface{} {

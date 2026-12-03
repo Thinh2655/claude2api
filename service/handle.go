@@ -469,7 +469,12 @@ func handleChatRequest(c *gin.Context, session *config.SessionInfo, model string
 	}
 
 	claudeClient.SetOrgID(session.OrgID)
-	claudeClient.AttachMCPTools()
+	mcpURLs := claudeClient.AttachMCPTools()
+	if busy, err := bindIDERouting(c.Request.Context(), c.GetHeader("X-IDE-Request-ID"), mcpURLs); err != nil {
+		return fail(http.StatusBadGateway, "IDE MCP routing failed: "+err.Error())
+	} else if busy {
+		return fail(http.StatusServiceUnavailable, core.ErrAccountBusy.Error())
+	}
 
 	// Upload images if any
 	if len(processor.ImgDataList) > 0 {
