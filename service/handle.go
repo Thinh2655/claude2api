@@ -311,6 +311,13 @@ func parseAndValidateRequest(c *gin.Context) (*model.ChatCompletionRequest, erro
 		return nil, fmt.Errorf("no messages provided")
 	}
 
+	switch req.ReasoningEffort {
+	case "", "low", "medium", "high", "xhigh", "max":
+	default:
+		return nil, fmt.Errorf("invalid reasoning_effort: %q", req.ReasoningEffort)
+	}
+	c.Set("ReasoningEffort", req.ReasoningEffort)
+
 	// Stash the client-requested tools so handleChatRequest can forward them
 	// upstream (stored bare to avoid the model-param shadowing the model pkg).
 	c.Set("ChatTools", req.Tools)

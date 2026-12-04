@@ -13,10 +13,11 @@ import (
 )
 
 type ChatCompletionRequest struct {
-	Model    string                   `json:"model"`
-	Messages []map[string]interface{} `json:"messages"`
-	Stream   bool                     `json:"stream"`
-	Tools    []map[string]interface{} `json:"tools,omitempty"`
+	Model           string                   `json:"model"`
+	ReasoningEffort string                   `json:"reasoning_effort,omitempty"`
+	Messages        []map[string]interface{} `json:"messages"`
+	Stream          bool                     `json:"stream"`
+	Tools           []map[string]interface{} `json:"tools,omitempty"`
 }
 
 // ToolCall is one OpenAI-style function call returned to the client, which

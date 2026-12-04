@@ -526,6 +526,14 @@ func ResolveThinking(model string) (baseModel, effort, thinkingMode, paprikaMode
 	return baseModel, effort, thinkingMode, paprikaMode
 }
 
+func resolveRequestThinking(model string, gc *gin.Context) (string, string, string, string) {
+	base, effort, mode, paprika := ResolveThinking(model)
+	if requested := gc.GetString("ReasoningEffort"); requested != "" {
+		effort = requested
+	}
+	return base, effort, mode, paprika
+}
+
 func NewClient(sessionKey string, proxy string, model string) *Client {
 	return NewClientWithCookie(sessionKey, proxy, model, "", "")
 }
@@ -790,7 +798,7 @@ func (c *Client) SendMessageWithCreate(message string, stream bool, gc *gin.Cont
 		return "", 500, errors.New("organization ID not set")
 	}
 
-	model, effort, thinkingMode, paprikaMode := ResolveThinking(c.model)
+	model, effort, thinkingMode, paprikaMode := resolveRequestThinking(c.model, gc)
 	paprika := interface{}(nil)
 	if paprikaMode != "" {
 		paprika = paprikaMode
@@ -871,7 +879,7 @@ func (c *Client) SendMessage(conversationID string, message string, stream bool,
 	url := fmt.Sprintf("https://claude.ai/api/organizations/%s/chat_conversations/%s/completion",
 		c.orgID, conversationID)
 	// Create request body with default attributes
-	model, effort, thinkingMode, paprikaMode := ResolveThinking(c.model)
+	model, effort, thinkingMode, paprikaMode := resolveRequestThinking(c.model, gc)
 	paprika := interface{}(nil)
 	if paprikaMode != "" {
 		paprika = paprikaMode

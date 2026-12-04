@@ -16,6 +16,7 @@ NOTICE: ONLY PRO USER CAN USE ALL MODELS , FREE USER ONLY CAN USE claude-sonnet-
 - 🌊 **Streaming Responses** - Get real-time streaming outputs from Claude
 - 📁 **File Upload Support** - Upload long context
 - 🧠 **Thinking Process** - Access Claude's step-by-step reasoning, support <think>
+- 🧠 **Reasoning effort** - Set `reasoning_effort` to `low`, `medium`, `high`, `xhigh`, or `max` in a chat completion request. It overrides an effort suffix in the model name; supported levels depend on the upstream model.
 - 🔄 **Chat History Management** - Control the length of conversation context , exceeding will upload file
 - 🌐 **Proxy Support** - Route requests through your preferred proxy
 - 🔐 **API Key Authentication** - Secure your API endpoints
