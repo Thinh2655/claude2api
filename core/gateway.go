@@ -38,9 +38,28 @@ type gatewayHandler struct {
 
 type gatewayCompletionSession struct{}
 
+type gatewayTransport struct {
+	http, websocket http.RoundTripper
+}
+
+func (t gatewayTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return t.websocket.RoundTrip(r)
+	}
+	return t.http.RoundTrip(r)
+}
+
 func (h *gatewayHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if IsGatewayArtifactHost(r.Host) && !gatewayArtifactName.MatchString((&url.URL{Host: r.Host}).Hostname()) {
+		http.NotFound(w, r)
+		return
+	}
+	if !IsGatewayArtifactHost(r.Host) && gatewayArtifactOrigin(r) {
+		http.Error(w, "Artifact content cannot access the gateway", http.StatusForbidden)
+		return
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if r.Method == http.MethodPost && len(parts) == 6 && parts[0] == "api" && parts[1] == "organizations" && parts[3] == "chat_conversations" && (parts[5] == "completion" || parts[5] == "retry_completion") {
+	if !IsGatewayArtifactHost(r.Host) && r.Method == http.MethodPost && len(parts) == 6 && parts[0] == "api" && parts[1] == "organizations" && parts[3] == "chat_conversations" && (parts[5] == "completion" || parts[5] == "retry_completion") {
 		session := gatewaySession(r)
 		client := NewClientWithCookie(session.SessionKey, config.ConfigInstance.Proxy, "", session.ExtraCookie, session.DeviceID)
 		release, err := client.TryStartCompletion(r.Context())
@@ -77,17 +96,33 @@ func NewGatewayHandler() http.Handler {
 	// Use the browser-fingerprinted transport from imroc/req so Cloudflare
 	// sees a Chrome TLS/HTTP2 signature instead of Go's default client
 	gwClient := req.C().ImpersonateChrome().SetTimeout(5 * time.Minute)
+	wsClient := req.C().EnableForceHTTP1()
 	if config.ConfigInstance.Proxy != "" {
 		gwClient.SetProxyURL(config.ConfigInstance.Proxy)
+		wsClient.SetProxyURL(config.ConfigInstance.Proxy)
 	}
-	h.proxy.Transport = gwClient.Transport
+	// WebSocket upgrades need HTTP/1.1; Chrome impersonation otherwise uses HTTP/2.
+	h.proxy.Transport = gatewayTransport{gwClient.Transport, wsClient.Transport}
 	origDirector := h.proxy.Director
 	h.proxy.Director = func(req *http.Request) {
+		local := gatewayLocalOrigin(req)
+		artifact := IsGatewayArtifactHost(req.Host)
 		origDirector(req)
+		if artifact {
+			gatewayRewriteArtifactRequest(req, local)
+			return
+		}
 		req.Host = "claude.ai"
 		gatewayRewriteRequest(req)
+		req.Header.Set("Accept-Encoding", "identity")
+		*req = *req.WithContext(context.WithValue(req.Context(), gatewayOrigin{}, local))
 	}
-	h.proxy.ModifyResponse = gatewayModifyResponse
+	h.proxy.ModifyResponse = func(resp *http.Response) error {
+		if strings.HasSuffix(resp.Request.URL.Hostname(), ".frame.claudeusercontent.com") {
+			return gatewayModifyArtifactResponse(resp)
+		}
+		return gatewayModifyResponse(resp)
+	}
 	h.proxy.FlushInterval = 100 * time.Millisecond // stream SSE promptly
 	h.proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		logger.Error("gateway error for %s %s: %v", r.Method, r.URL.Path, err)
@@ -250,7 +285,7 @@ func gatewayModifyResponse(resp *http.Response) error {
 	if loc := resp.Header.Get("Location"); loc != "" && strings.HasPrefix(loc, claudeBaseURL) {
 		resp.Header.Set("Location", strings.TrimPrefix(loc, claudeBaseURL))
 	}
-	return nil
+	return gatewayRewriteFrameShell(resp)
 }
 
 func rewriteSetCookie(value string) string {

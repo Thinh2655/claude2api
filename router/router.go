@@ -5,11 +5,25 @@ import (
 	"claude2api/core"
 	"claude2api/middleware"
 	"claude2api/service"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
 )
 
 func SetupRoutes(r *gin.Engine) {
+	// Artifact origins must never serve the authenticated UI or key-management APIs.
+	var gateway http.Handler
+	if config.ConfigInstance.EnableGateway {
+		gateway = core.NewGatewayHandler()
+		r.Use(func(c *gin.Context) {
+			if core.IsGatewayArtifactHost(c.Request.Host) {
+				gateway.ServeHTTP(c.Writer, c.Request)
+				c.Abort()
+				return
+			}
+			c.Next()
+		})
+	}
 	// Apply middleware
 	r.Use(middleware.CORSMiddleware())
 
@@ -66,7 +80,6 @@ func SetupRoutes(r *gin.Engine) {
 	// Gateway: serve the real claude.ai web UI on localhost. Mounted as a
 	// no-route fallback AFTER the API routes, like rust-chat2api does.
 	if config.ConfigInstance.EnableGateway {
-		gateway := core.NewGatewayHandler()
 		r.NoRoute(func(c *gin.Context) {
 			gateway.ServeHTTP(c.Writer, c.Request)
 		})
