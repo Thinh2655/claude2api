@@ -7,6 +7,7 @@ import (
 	"claude2api/logger"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -823,6 +824,9 @@ func min(a, b int) int {
 // + display name of each session) back to accounts.json. Sessions without a
 // cookie array (e.g. env fallback) are skipped.
 func persistCookieAccounts() error {
+	if config.RemoteDashboard {
+		return nil
+	} // The serverless handler commits the full dashboard atomically.
 	config.ConfigInstance.RwMutx.RLock()
 	accounts := make([]config.CookieAccount, 0, len(config.ConfigInstance.Sessions))
 	for i := range config.ConfigInstance.Sessions {
@@ -848,6 +852,38 @@ func persistCookieAccounts() error {
 	return os.WriteFile("accounts.json", data, 0o600)
 }
 
+// DashboardBackup exports only user-managed settings and cookie accounts.
+func DashboardBackup() ([]byte, error) { return config.ConfigInstance.DashboardJSON() }
+
+// RestoreDashboardBackup validates and applies an exported dashboard backup.
+func RestoreDashboardBackup(data []byte) error { return config.ConfigInstance.RestoreDashboard(data) }
+
+func BackupExportHandler(c *gin.Context) {
+	data, err := DashboardBackup()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "Could not export backup"})
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="claude2api-backup.json"`)
+	c.Data(http.StatusOK, "application/json; charset=utf-8", data)
+}
+
+func BackupImportHandler(c *gin.Context) {
+	data, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 5<<20))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, ErrorResponse{Error: "Backup exceeds 5 MB or could not be read"})
+		return
+	}
+	if err = RestoreDashboardBackup(data); err != nil {
+		c.JSON(http.StatusBadRequest, ErrorResponse{Error: "Invalid backup format or account cookie"})
+		return
+	}
+	if err = persistCookieAccounts(); err != nil {
+		logger.Error("Failed to persist imported accounts: %v", err)
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Backup imported"})
+}
+
 // resolveAccountEmail builds a browser-fingerprinted client for the session's
 // cookie and asks claude.ai for the account email. Returns "" on any failure;
 // callers use it only as a best-effort display label.
@@ -865,6 +901,9 @@ func resolveAccountEmail(s *config.SessionInfo) string {
 // Duplicate lines of the same key collapse into one; an empty value keeps the
 // line as "KEY=" so it can be filled in later.
 func saveEnvLine(name, value string) error {
+	if config.RemoteDashboard {
+		return nil
+	} // The serverless handler commits the full dashboard atomically.
 	envFileMu.Lock()
 	defer envFileMu.Unlock()
 

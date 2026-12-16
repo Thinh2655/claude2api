@@ -1,0 +1,14 @@
+.env*
+*.log
+*.exe
+claude2api-linux-*
+*.json
+!vercel.json
+*.yaml
+.claude
+.agent
+.github
+docs
+*.md
+**/*_test.go
+main.go

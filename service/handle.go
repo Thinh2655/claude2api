@@ -536,5 +536,5 @@ func cleanupConversation(client *core.Client, conversationID string, retry int) 
 		return // 成功后直接返回，不执行后面的错误日志
 	}
 	// 只有当所有重试都失败后，才会执行到这里
-	logger.Error("Cleanup %s conversation %s failed after %d retries", client.SessionKey, conversationID, retry)
+	logger.Error("Conversation cleanup failed after %d retries", retry)
 }

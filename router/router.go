@@ -34,6 +34,8 @@ func SetupRoutes(r *gin.Engine) {
 	r.GET("/keys", service.KeysPageHandler)
 	authedKeys := r.Group("/keys/api", middleware.AuthMiddleware())
 	{
+		authedKeys.GET("/backup", service.BackupExportHandler)
+		authedKeys.POST("/backup", service.BackupImportHandler)
 		authedKeys.GET("", service.KeysListHandler)
 		authedKeys.POST("/add", service.KeyAddHandler)
 		authedKeys.POST("/delete", service.KeyDeleteHandler)

@@ -180,6 +180,8 @@ const keysPageHTML = `<!DOCTYPE html>
 
   <div class="card" data-tab="accounts">
     <h2>Tài khoản</h2>
+    <div class="toolbar"><button type="button" class="btn-secondary" onclick="exportBackup()">Xuất bản sao lưu</button><button type="button" class="btn-secondary" onclick="document.getElementById('backupFile').click()">Nhập bản sao lưu</button><input id="backupFile" type="file" accept="application/json,.json" hidden onchange="importBackup(event)"></div>
+    <div class="hint">Bản sao lưu chứa cookie đăng nhập. Hãy giữ tệp riêng tư.</div>
     <div class="toolbar">
       <input type="text" id="accSearch" placeholder="Tìm theo tên tài khoản..." autocomplete="off" oninput="onAccFilterChange()">
       <select id="accState" onchange="onAccFilterChange()">
@@ -415,7 +417,7 @@ const keysPageHTML = `<!DOCTYPE html>
     <textarea id="newCookie" placeholder='Dán JSON mảng cookie (EditThisCookie/Cookie-Editor export) tại đây' autocomplete="off"></textarea>
     <button class="btn-primary" id="addBtn" onclick="addAccount()">Thêm vào pool</button>
     <div class="msg" id="addMsg"></div>
-    <div class="hint">Cookie được lưu vào <code>accounts.json</code> và áp dụng tức thì. Tên acc tự lấy từ claude.ai.</div>
+    <div class="hint">Cookie được lưu trên máy chủ và áp dụng tức thì. Tên acc tự lấy từ claude.ai.</div>
   </div>
 
   <div class="card" data-tab="accounts">
@@ -433,10 +435,28 @@ const keysPageHTML = `<!DOCTYPE html>
 <div class="toast-box" id="toastBox" aria-live="polite"></div>
 
 <script>
-const API_KEY = new URLSearchParams(location.search).get('apikey') || localStorage.getItem('c2a_apikey') || '';
+const API_KEY = new URLSearchParams(location.search).get('apikey') || localStorage.getItem('c2a_apikey') || prompt('API key') || '';
 if (API_KEY) localStorage.setItem('c2a_apikey', API_KEY);
 
 const headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + API_KEY };
+async function exportBackup() {
+  const res = await fetch('/keys/api/backup', {headers});
+  if (!res.ok) { alert('Không xuất được dữ liệu (' + res.status + ')'); return; }
+  const blob = await res.blob(), a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'claude2api-backup.json'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function importBackup(event) {
+  const file = event.target.files[0]; if (!file) return;
+  if (!confirm('Nhập bản sao lưu sẽ thay thế tài khoản và cài đặt hiện tại. Tiếp tục?')) { event.target.value = ''; return; }
+  try {
+    const data = JSON.parse(await file.text());
+    const res = await fetch('/keys/api/backup', {method:'POST', headers, body:JSON.stringify(data)});
+    if (!res.ok) throw new Error(await res.text());
+    alert('Đã nhập dữ liệu. Trang sẽ tải lại.'); location.reload();
+  } catch (e) { alert('Không nhập được bản sao lưu: ' + e.message); }
+  finally { event.target.value = ''; }
+}
 // results from the last claude.ai validation, keyed by full session key
 const checkResults = {};
 
@@ -623,7 +643,8 @@ async function loadKeys() {
   }
   const listMsg = document.getElementById('listMsg');
   if (res.status === 401) {
-    listMsg.textContent = 'Thiếu API key — mở trang dạng /keys?apikey=<APIKEY của bạn>';
+    localStorage.removeItem('c2a_apikey');
+    listMsg.textContent = 'Thiếu API key. Tải lại trang để nhập khóa.';
     listMsg.className = 'msg error';
     return;
   }
@@ -1525,14 +1546,22 @@ async function loadRecentOnce() {
     renderRecent(data.requests);
     updateTokenStat(data.totals);
   } catch (e) { /* dashboard keeps working when the endpoint is unreachable */ }
-  const es = new EventSource('/keys/api/recent/stream?apikey=' + encodeURIComponent(API_KEY));
-  es.onmessage = function(ev) {
-    try {
-      const d = JSON.parse(ev.data);
-      renderRecent(d.requests);
-      updateTokenStat(d.totals);
-    } catch (e) { /* ignore malformed push */ }
-  };
+  const response = await fetch('/keys/api/recent/stream', {headers});
+  if (!response.ok || !response.body) return;
+  let pending = '';
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    pending += chunk;
+    const lines = pending.split('\n');
+    pending = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      try {
+        const d = JSON.parse(line.slice(5));
+        renderRecent(d.requests);
+        updateTokenStat(d.totals);
+      } catch {}
+    }
+  }
 }
 
 function renderRecent(requests) {
@@ -1626,7 +1655,12 @@ loadMCP();
 initMCPForm();
 loadPrivacy();
 loadMemory();
-loadRecentOnce();
+async function followRecent() {
+  if (!API_KEY || !localStorage.getItem('c2a_apikey')) return;
+  try { await loadRecentOnce(); } catch {}
+  setTimeout(followRecent, 10000);
+}
+followRecent();
 // Poll only while the tab is visible; the table is rebuilt only when something changed.
 setInterval(function() { if (!document.hidden) loadKeys(); }, 5000);
 setInterval(tickCountdowns, 1000);

@@ -396,7 +396,7 @@ func (c *Config) SetSessionOrgID(sessionKey, orgID string) {
 	defer c.RwMutx.Unlock()
 	for i := range c.Sessions {
 		if c.Sessions[i].SessionKey == sessionKey {
-			logger.Info("Setting OrgID for session %s to %s", sessionKey, orgID)
+			logger.Info("Updated session organization")
 			c.Sessions[i].OrgID = orgID
 			return
 		}
@@ -851,12 +851,7 @@ func init() {
 	}
 	ConfigInstance = LoadConfig()
 	logger.Info("Loaded config:")
-	for i := range ConfigInstance.Sessions {
-		logger.Info("Session: %s, OrgID: %s", ConfigInstance.Sessions[i].SessionKey, ConfigInstance.Sessions[i].OrgID)
-	}
-	logger.Info("Address: %s", ConfigInstance.Address)
-	logger.Info("APIKey: %s", ConfigInstance.APIKey)
-	logger.Info("Proxy: %s", ConfigInstance.Proxy)
+	logger.Info("Account count: %d", len(ConfigInstance.Sessions))
 	logger.Info("ChatDelete: %t", ConfigInstance.ChatDelete)
 	logger.Info("MaxChatHistoryLength: %d", ConfigInstance.MaxChatHistoryLength)
 	logger.Info("NoRolePrefix: %t", ConfigInstance.NoRolePrefix)

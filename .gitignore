@@ -6,3 +6,5 @@ claude-ai-re-client/
 *.exe
 claude2api-linux-*
 rust-chat2api/
+.vercel
+.env*
