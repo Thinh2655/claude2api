@@ -276,7 +276,7 @@ var modelThinkingSpecs = []struct {
 	Spec ModelThinkingSpec
 }{
 	{"claude-sonnet-5-6", ModelThinkingSpec{
-		DefaultEffort: "high", Mode: "auto", Type: "effort_and_mode",
+		DefaultEffort: "medium", Mode: "auto", Type: "effort_and_mode",
 		Efforts: []string{"low", "medium", "high", "xhigh", "max"},
 	}},
 	{"claude-sonnet-5-5", ModelThinkingSpec{

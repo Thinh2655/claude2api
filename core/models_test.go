@@ -6,7 +6,7 @@ func TestResolveThinkingEffortSuffix(t *testing.T) {
 	cases := []struct {
 		in, base, effort, mode, paprika string
 	}{
-		{"claude-sonnet-5-6", "claude-sonnet-5-6", "high", "auto", ""},
+		{"claude-sonnet-5-6", "claude-sonnet-5-6", "medium", "auto", ""},
 		{"claude-sonnet-5-6-max-think", "claude-sonnet-5-6", "max", "auto", "extended"},
 		{"claude-sonnet-5-6-extra", "claude-sonnet-5-6", "xhigh", "auto", ""},
 		{"claude-sonnet-5-think", "claude-sonnet-5", "high", "auto", "extended"},
