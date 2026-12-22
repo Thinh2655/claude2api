@@ -8,3 +8,14 @@ claude2api-linux-*
 rust-chat2api/
 .vercel
 .env*
+
+# Local credentials, account data, logs, and build artifacts
+.env*
+*.log
+*.exe
+claude2api-linux-*
+accounts*.json
+cookie.json
+cookies.json
+.vercel/
+

@@ -275,6 +275,10 @@ var modelThinkingSpecs = []struct {
 	ID   string
 	Spec ModelThinkingSpec
 }{
+	{"claude-sonnet-5-6", ModelThinkingSpec{
+		DefaultEffort: "high", Mode: "auto", Type: "effort_and_mode",
+		Efforts: []string{"low", "medium", "high", "xhigh", "max"},
+	}},
 	{"claude-sonnet-5-5", ModelThinkingSpec{
 		DefaultEffort: "high", Mode: "auto", Type: "effort_and_mode",
 		Efforts: []string{"low", "medium", "high", "xhigh", "max"},
@@ -425,6 +429,14 @@ func BootstrapModelIDs() ([]string, bool) {
 		if extended {
 			out = append(out, m.Model+"-think")
 		}
+		// The web list carries no efforts; take them from the built-in table.
+		spec, _ := specForModel(m.Model)
+		for _, eff := range spec.Efforts {
+			out = append(out, m.Model+"-"+eff)
+			if extended {
+				out = append(out, m.Model+"-"+eff+"-think")
+			}
+		}
 	}
 	return out, true
 }
@@ -503,8 +515,18 @@ func ResolveThinking(model string) (baseModel, effort, thinkingMode, paprikaMode
 		}
 	}
 	if !ok {
-		// Unknown model: legacy default (medium/auto), think → extended.
+		// Unknown model: legacy default (medium/auto), think → extended. Still
+		// split off an effort suffix so a newly released model works before it
+		// is added to the table.
 		effort, thinkingMode = "medium", "auto"
+		if i := strings.LastIndex(rest, "-"); i > 0 {
+			switch tail := rest[i+1:]; tail {
+			case "low", "medium", "high", "xhigh", "max":
+				rest, effort = rest[:i], tail
+			case "extra":
+				rest, effort = rest[:i], "xhigh"
+			}
+		}
 		if thinking {
 			paprikaMode = "extended"
 		}
