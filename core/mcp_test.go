@@ -26,10 +26,6 @@ func assertJSONEqual(t *testing.T, got any, want string) {
 	}
 }
 
-func strPtr(s string) *string {
-	return &s
-}
-
 func TestBuildMCPInstallDefault(t *testing.T) {
 	install, err := BuildMCPInstall("https://example.com/mcp", MCPInstallOptions{
 		Headers: []MCPHeader{{}},
@@ -504,72 +500,6 @@ func TestNormalizeMCPURL(t *testing.T) {
 		if got := normalizeMCPURL(tt.url); got != tt.want {
 			t.Errorf("normalizeMCPURL(%q) = %q, want %q", tt.url, got, tt.want)
 		}
-	}
-}
-
-func TestMCPServerMatchesDefaultInstall(t *testing.T) {
-	install := &MCPInstall{Transport: "streamable-http"}
-
-	tests := []struct {
-		name   string
-		server remoteMCPServer
-		want   bool
-	}{
-		{
-			name:   "nil summary is legacy",
-			server: remoteMCPServer{},
-			want:   true,
-		},
-		{
-			name: "matching no auth",
-			server: remoteMCPServer{InstallSummary: &remoteMCPInstallSummary{
-				Transport: "streamable-http",
-				Posture:   "no_auth",
-			}},
-			want: true,
-		},
-		{
-			name: "empty selected method",
-			server: remoteMCPServer{InstallSummary: &remoteMCPInstallSummary{
-				Transport:          "streamable-http",
-				Posture:            "no_auth",
-				SelectedMethodType: strPtr(""),
-			}},
-			want: true,
-		},
-		{
-			name: "transport mismatch",
-			server: remoteMCPServer{InstallSummary: &remoteMCPInstallSummary{
-				Transport: "sse",
-				Posture:   "no_auth",
-			}},
-			want: false,
-		},
-		{
-			name: "auth required",
-			server: remoteMCPServer{InstallSummary: &remoteMCPInstallSummary{
-				Transport: "streamable-http",
-				Posture:   "auth_required",
-			}},
-			want: false,
-		},
-		{
-			name: "selected oauth method",
-			server: remoteMCPServer{InstallSummary: &remoteMCPInstallSummary{
-				Transport:          "streamable-http",
-				Posture:            "no_auth",
-				SelectedMethodType: strPtr("oauth"),
-			}},
-			want: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := mcpServerMatchesDefaultInstall(tt.server, install); got != tt.want {
-				t.Fatalf("mcpServerMatchesDefaultInstall() = %v, want %v", got, tt.want)
-			}
-		})
 	}
 }
 

@@ -27,17 +27,10 @@ var (
 	mcpFetchMu sync.Map // per-org singleflight lock
 )
 
-type remoteMCPInstallSummary struct {
-	Transport          string  `json:"transport"`
-	Posture            string  `json:"posture"`
-	SelectedMethodType *string `json:"selected_method_type"`
-}
-
 type remoteMCPServer struct {
-	UUID           string                   `json:"uuid"`
-	Name           string                   `json:"name"`
-	URL            string                   `json:"url"`
-	InstallSummary *remoteMCPInstallSummary `json:"install_summary"`
+	UUID string `json:"uuid"`
+	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 type MCPHeader struct {
@@ -542,18 +535,8 @@ func normalizeMCPURL(raw string) string {
 	return parsed.String()
 }
 
-func mcpServerMatchesDefaultInstall(server remoteMCPServer, install *MCPInstall) bool {
-	if server.InstallSummary == nil {
-		return true
-	}
-	summary := server.InstallSummary
-	return summary.Transport == install.Transport &&
-		summary.Posture == "no_auth" &&
-		(summary.SelectedMethodType == nil || *summary.SelectedMethodType == "")
-}
-
-// SyncRemoteMCP replaces existing custom remote MCP servers on the account with the new MCP URL and name,
-// then applies the tool permissions (enabled_mcp_tools) from perms: Always Allow or "use tool" per tool.
+// SyncRemoteMCP deletes every custom remote MCP server on the account, creates
+// one with the new MCP URL and name, then applies the tool permissions (enabled_mcp_tools) from perms: Always Allow or "use tool" per tool.
 func (c *Client) SyncRemoteMCP(mcpName, mcpURL string, install *MCPInstall, perms MCPToolPermissions) (*SyncMCPResult, error) {
 	orgID, err := c.GetOrgID()
 	if err != nil {
@@ -581,94 +564,78 @@ func (c *Client) SyncRemoteMCP(mcpName, mcpURL string, install *MCPInstall, perm
 		return nil, err
 	}
 
-	normTargetURL := normalizeMCPURL(mcpURL)
-	wantReuse := install.Posture == "no_auth" && install.AuthMethod == nil && len(install.Inputs) == 0
-	var newServer remoteMCPServer
-	reused := false
-	renameWarn := ""
-
-	if wantReuse {
-		for _, s := range oldServers {
-			if s.UUID == "" || normalizeMCPURL(s.URL) != normTargetURL || !mcpServerMatchesDefaultInstall(s, install) {
-				continue
-			}
-			newServer = s
-			reused = true
-			logger.Info("Found existing connector %s matching URL %s", s.UUID, mcpURL)
-			if s.Name != mcpName {
-				if err := c.renameRemoteServer(orgID, s.UUID, mcpName); err != nil {
-					renameWarn = fmt.Sprintf("không đổi được tên connector cũ: %v", err)
-				} else {
-					newServer.Name = mcpName
-				}
-			}
-			break
+	// 1. Delete every existing custom connector before creating the new one.
+	// A failed delete does not stop the sync; it is reported as a warning.
+	deletedUUIDs := make(map[string]bool, len(oldServers))
+	deleteFailed := 0
+	for _, old := range oldServers {
+		if old.UUID == "" {
+			continue
 		}
+		if err := c.deleteRemoteServer(orgID, old.UUID); err != nil {
+			deleteFailed++
+			logger.Warn("Failed to delete old MCP server %s: %v", old.UUID, err)
+			continue
+		}
+		deletedUUIDs[old.UUID] = true
+	}
+	deletedCount := len(deletedUUIDs)
+
+	// 2. Create the new connector.
+	createBody := map[string]interface{}{
+		"name":         mcpName,
+		"url":          mcpURL,
+		"install":      install,
+		"attestations": []interface{}{},
+	}
+	// The old connectors are already gone, so every error says how many.
+	createFailed := func(format string, args ...interface{}) error {
+		return fmt.Errorf("đã xóa %d connector cũ nhưng tạo MCP server thất bại: "+format, append([]interface{}{deletedCount}, args...)...)
+	}
+	status, body, err := c.postRemoteMCPServer(serversURL, createBody)
+	if err != nil {
+		return nil, createFailed("%w", err)
 	}
 
-	deletedCount := 0
-	deletedUUIDs := make(map[string]bool)
-
-	if !reused {
-		createBody := map[string]interface{}{
-			"name":         mcpName,
-			"url":          mcpURL,
-			"install":      install,
-			"attestations": []interface{}{},
+	// The URL can still be taken (failed delete, or claude.ai lagging behind):
+	// delete the connector holding it and retry once.
+	if status == http.StatusConflict {
+		errMsg, existingUUID := parseUpstreamError(body)
+		if existingUUID == "" {
+			return nil, createFailed("URL đã tồn tại (409 Conflict: %s), vui lòng kiểm tra Connectors trên claude.ai", errMsg)
 		}
-		status, body, err := c.postRemoteMCPServer(serversURL, createBody)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create new MCP server: %w", err)
+		if err := c.deleteRemoteServer(orgID, existingUUID); err != nil {
+			return nil, createFailed("không xóa được connector cùng URL (%s): %w", existingUUID, err)
 		}
-
-		if status == http.StatusConflict {
-			errMsg, existingUUID := parseUpstreamError(body)
-			if existingUUID == "" {
-				for _, s := range oldServers {
-					if s.UUID != "" && normalizeMCPURL(s.URL) == normTargetURL {
-						existingUUID = s.UUID
-						break
-					}
-				}
-			}
-			if existingUUID == "" {
-				return nil, fmt.Errorf("URL MCP này đã tồn tại trên tài khoản (409 Conflict: %s). Vui lòng kiểm tra lại Connectors trên claude.ai", errMsg)
-			}
-			if err := c.deleteRemoteServer(orgID, existingUUID); err != nil {
-				return nil, fmt.Errorf("connector cùng URL đã tồn tại nhưng không xóa được để tạo lại (%s): %w", existingUUID, err)
-			}
-			deletedCount++
+		if !deletedUUIDs[existingUUID] {
 			deletedUUIDs[existingUUID] = true
-			logger.Info("409 Conflict: deleted connector %s, retrying create for URL %s", existingUUID, mcpURL)
-			time.Sleep(500 * time.Millisecond)
-			status, body, err = c.postRemoteMCPServer(serversURL, createBody)
-			if err != nil {
-				return nil, fmt.Errorf("đã xóa connector cũ nhưng tạo lại thất bại: %w", err)
-			}
+			deletedCount++
 		}
-
-		if status == http.StatusConflict {
-			errMsg, _ := parseUpstreamError(body)
-			return nil, fmt.Errorf("URL MCP vẫn tồn tại sau khi xóa connector cũ (409 Conflict: %s)", errMsg)
-		}
-		if status != http.StatusOK && status != http.StatusCreated {
-			errMsg, _ := parseUpstreamError(body)
-			return nil, fmt.Errorf("tạo MCP server thất bại (status %d): %s", status, errMsg)
-		}
-		if err := json.Unmarshal(body, &newServer); err != nil {
-			return nil, fmt.Errorf("failed to parse created MCP server response: %w", err)
-		}
-		if newServer.UUID == "" {
-			return nil, errors.New("created MCP server returned empty UUID")
+		time.Sleep(500 * time.Millisecond)
+		status, body, err = c.postRemoteMCPServer(serversURL, createBody)
+		if err != nil {
+			return nil, createFailed("%w", err)
 		}
 	}
 
-	// 3. Poll for tools from the newly created server (up to 10 seconds)
+	if status != http.StatusOK && status != http.StatusCreated {
+		errMsg, _ := parseUpstreamError(body)
+		return nil, createFailed("status %d: %s", status, errMsg)
+	}
+	var newServer remoteMCPServer
+	if err := json.Unmarshal(body, &newServer); err != nil {
+		return nil, createFailed("parse response: %w", err)
+	}
+	if newServer.UUID == "" {
+		return nil, createFailed("response thiếu UUID")
+	}
+
+	// 3. Poll for tools from the newly created server (at most 3 attempts)
 	var toolsResp remoteMCPToolsResponse
 	lastToolsStatus := 0
 	var lastToolsErr error
 	toolsURL := fmt.Sprintf("https://claude.ai/api/organizations/%s/mcp/remote_servers/%s/tools", orgID, newServer.UUID)
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 3; i++ {
 		time.Sleep(1 * time.Second)
 		tCtx, tCancel := context.WithTimeout(context.Background(), 8*time.Second)
 		tResp, tErr := c.client.R().
@@ -690,32 +657,20 @@ func (c *Client) SyncRemoteMCP(mcpName, mcpURL string, install *MCPInstall, perm
 		}
 	}
 
-	// 3b. Read the connector's connection state. A connector can exist with a
-	// cached tool list while claude.ai has no live MCP connection, so the sync
-	// result must surface that instead of reporting plain success.
-	conn, connErr := c.fetchRemoteServerConnection(orgID, newServer.UUID)
+	// 3b. Do what the "Connect" button does on claude.ai. OAuth connectors
+	// need the user to sign in, so they are left to the UI.
+	var connectErr error
+	if install.AuthMethod == nil || install.AuthMethod.Type != "oauth" {
+		if connectErr = c.connectRemoteServer(orgID, newServer.UUID); connectErr != nil {
+			logger.Warn("Failed to connect MCP server %s: %v", newServer.UUID, connectErr)
+		}
+	}
 
-	// 4. Delete old remote servers (all except the newly created one)
-	oldUUIDs := make(map[string]bool, len(oldServers)+1)
-	for _, old := range oldServers {
-		if old.UUID != "" {
-			oldUUIDs[old.UUID] = true
-		}
-	}
-	for uuid := range deletedUUIDs {
-		oldUUIDs[uuid] = true
-	}
-	oldUUIDs[newServer.UUID] = true
-	for _, old := range oldServers {
-		if old.UUID == "" || old.UUID == newServer.UUID || deletedUUIDs[old.UUID] {
-			continue
-		}
-		if err := c.deleteRemoteServer(orgID, old.UUID); err != nil {
-			logger.Warn("Failed to delete old MCP server %s: %v", old.UUID, err)
-			continue
-		}
-		deletedCount++
-	}
+	// 4. Read the connector's connection state. A connector
+	// can exist with a cached tool list while claude.ai has no live MCP
+	// connection, so the sync result must surface that instead of reporting
+	// plain success.
+	conn, connErr := c.fetchRemoteServerConnection(orgID, newServer.UUID)
 
 	// 5. Update the enabled_mcp_tools setting (tool permissions).
 	// claude.ai stores two keys per tool: "<uuid>:<tool>" (tool enabled) and
@@ -727,13 +682,12 @@ func (c *Client) SyncRemoteMCP(mcpName, mcpURL string, install *MCPInstall, perm
 	if settingsErr != nil {
 		logger.Warn("Failed to read enabled_mcp_tools for org %s: %v", orgID, settingsErr)
 	} else {
-		// Drop keys of deleted servers and stale keys of the reused server:
-		// the always-allow hash can change when a tool definition changes.
+		// Drop keys of deleted servers.
 		// PATCH merges the map, so set removed keys to nil instead of omitting
 		// them; otherwise claude.ai keeps the old value.
 		for k := range enabledMap {
 			parts := strings.SplitN(k, ":", 2)
-			if len(parts) > 0 && (oldUUIDs[parts[0]] || parts[0] == newServer.UUID) {
+			if len(parts) > 0 && (deletedUUIDs[parts[0]] || parts[0] == newServer.UUID) {
 				enabledMap[k] = nil
 			}
 		}
@@ -754,9 +708,7 @@ func (c *Client) SyncRemoteMCP(mcpName, mcpURL string, install *MCPInstall, perm
 	}
 
 	actionDesc := "thêm MCP mới"
-	if reused {
-		actionDesc = "tái sử dụng connector hiện có"
-	} else if install.AuthMethod != nil {
+	if install.AuthMethod != nil {
 		switch install.AuthMethod.Type {
 		case "oauth":
 			actionDesc = "thêm MCP mới với OAuth"
@@ -765,14 +717,17 @@ func (c *Client) SyncRemoteMCP(mcpName, mcpURL string, install *MCPInstall, perm
 		}
 	}
 
-	status := "ok"
+	resultStatus := "ok"
 	msg := fmt.Sprintf("Đã xóa %d server cũ, %s với %d tool (%s)", deletedCount, actionDesc, len(toolsResp.Tools), describeMCPModes(modeRes.AlwaysAllow, modeRes.UseTool))
 	var warnings []string
-	if renameWarn != "" {
-		warnings = append(warnings, renameWarn)
+	if deleteFailed > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d connector cũ xóa lỗi", deleteFailed))
+	}
+	if connectErr != nil {
+		warnings = append(warnings, fmt.Sprintf("Connect tự động thất bại: %v", connectErr))
 	}
 	if len(toolsResp.Tools) == 0 {
-		status = "warning"
+		resultStatus = "warning"
 		msg = fmt.Sprintf("Đã xóa %d server cũ, %s nhưng chưa tải được danh sách tool nên chưa áp quyền tool", deletedCount, actionDesc)
 		if lastToolsStatus != 0 {
 			msg += fmt.Sprintf(" (claude.ai /tools trả %d)", lastToolsStatus)
@@ -831,14 +786,14 @@ func (c *Client) SyncRemoteMCP(mcpName, mcpURL string, install *MCPInstall, perm
 		warnings = append(warnings, "chưa áp dụng được quyền tool")
 	}
 	if len(warnings) > 0 {
-		if status == "ok" {
-			status = "warning"
+		if resultStatus == "ok" {
+			resultStatus = "warning"
 		}
 		msg += " (" + strings.Join(warnings, "; ") + ")"
 	}
 
 	return &SyncMCPResult{
-		Status:    status,
+		Status:    resultStatus,
 		Message:   msg,
 		Deleted:   deletedCount,
 		ToolCount: len(toolsResp.Tools),
@@ -862,24 +817,40 @@ func (c *Client) postRemoteMCPServer(serversURL string, body map[string]interfac
 	return resp.StatusCode, resp.Bytes(), nil
 }
 
-func (c *Client) renameRemoteServer(orgID, uuid, name string) error {
-	putURL := fmt.Sprintf("https://claude.ai/api/organizations/%s/mcp/remote_servers/%s", orgID, uuid)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+// connectRemoteServer opens the connector's live connection, like the
+// "Connect" button on claude.ai.
+func (c *Client) connectRemoteServer(orgID, uuid string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
+	query := url.Values{
+		"redirect_url":    {"/plugins"},
+		"open_in_browser": {"1"},
+		"product_surface": {"claude-web"},
+		"mcp_auth_source": {"settings_connect"},
+		"user_confirmed":  {"1"},
+		"response_format": {"json"},
+	}
 	resp, err := c.client.R().
 		SetContext(ctx).
 		SetHeader("accept", "application/json").
-		SetHeader("content-type", "application/json").
-		SetHeader("referer", "https://claude.ai/chat").
-		SetBody(map[string]interface{}{"name": name}).
-		Put(putURL)
+		SetHeader("referer", "https://claude.ai/plugins").
+		Get(fmt.Sprintf("https://claude.ai/api/organizations/%s/mcp/start-auth/%s?%s", orgID, uuid, query.Encode()))
 	if err != nil {
-		return err
+		return fmt.Errorf("request failed: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode != http.StatusOK {
 		errMsg, _ := parseUpstreamError(resp.Bytes())
 		return fmt.Errorf("status %d: %s", resp.StatusCode, errMsg)
+	}
+	var data struct {
+		Connected bool `json:"connected"`
+	}
+	if err := json.Unmarshal(resp.Bytes(), &data); err != nil {
+		return fmt.Errorf("parse response: %w", err)
+	}
+	if !data.Connected {
+		return errors.New("claude.ai trả connected=false")
 	}
 	return nil
 }
