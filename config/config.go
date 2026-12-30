@@ -62,6 +62,7 @@ type Config struct {
 	APIKey                 string        `yaml:"apiKey"`
 	Proxy                  string        `yaml:"proxy"`
 	ChatDelete             bool          `yaml:"chatDelete"`
+	TemporaryChat          bool          `yaml:"temporaryChat"`
 	MaxChatHistoryLength   int           `yaml:"maxChatHistoryLength"`
 	NoRolePrefix           bool          `yaml:"noRolePrefix"`
 	PromptDisableArtifacts bool          `yaml:"promptDisableArtifacts"`
@@ -148,6 +149,18 @@ func (c *Config) applyToolEnvOverrides() {
 	if enabled, err := strconv.ParseBool(os.Getenv("ENABLE_CLIENT_TOOLS")); err == nil {
 		c.EnableTools = enabled
 	}
+}
+
+func (c *Config) TemporaryChatEnabled() bool {
+	c.RwMutx.RLock()
+	defer c.RwMutx.RUnlock()
+	return c.TemporaryChat
+}
+
+func (c *Config) ChatDeleteEnabled() bool {
+	c.RwMutx.RLock()
+	defer c.RwMutx.RUnlock()
+	return c.ChatDelete
 }
 
 // OnlyLastImageEnabled reports whether only the last message's images are
@@ -775,7 +788,8 @@ func loadConfigFromEnv() *Config {
 		// 设置代理地址
 		Proxy: os.Getenv("PROXY"),
 		// 自动删除聊天
-		ChatDelete: os.Getenv("CHAT_DELETE") != "false",
+		ChatDelete:    os.Getenv("CHAT_DELETE") != "false",
+		TemporaryChat: os.Getenv("TEMPORARY_CHAT") == "true",
 		// 设置最大聊天历史长度
 		MaxChatHistoryLength: maxChatHistoryLength,
 		// 设置是否使用角色前缀
@@ -827,6 +841,9 @@ func LoadConfig() *Config {
 		config, err := loadConfigFromYAML(configPath)
 		if err == nil {
 			config.applyToolEnvOverrides()
+			if enabled, err := strconv.ParseBool(os.Getenv("TEMPORARY_CHAT")); err == nil {
+				config.TemporaryChat = enabled
+			}
 			logger.Info("Successfully loaded configuration from YAML file")
 			return config
 		}

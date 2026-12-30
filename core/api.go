@@ -32,6 +32,7 @@ import (
 )
 
 type Client struct {
+	TemporaryChat bool
 	SessionKey    string
 	orgID         string
 	client        *req.Client
@@ -635,9 +636,10 @@ func NewClientWithCookie(sessionKey string, proxy string, model string, cookie s
 	}
 	// Create default client with session key
 	c := &Client{
-		SessionKey: sessionKey,
-		client:     client,
-		model:      model,
+		TemporaryChat: config.ConfigInstance.TemporaryChatEnabled(),
+		SessionKey:    sessionKey,
+		client:        client,
+		model:         model,
 		defaultAttrs: map[string]interface{}{
 			"personalized_styles": []map[string]interface{}{
 				{
@@ -784,6 +786,7 @@ func (c *Client) CreateConversation() (string, error) {
 	requestBody := map[string]interface{}{
 		"model":                            c.model,
 		"uuid":                             uuid.New().String(),
+		"is_temporary":                     c.TemporaryChat,
 		"name":                             "",
 		"include_conversation_preferences": true,
 	}
@@ -803,7 +806,6 @@ func (c *Client) CreateConversation() (string, error) {
 	if err := json.Unmarshal(resp.Bytes(), &result); err != nil {
 		return "", fmt.Errorf("failed to parse response: %w", err)
 	}
-	logger.Info("create conversation response: %s", resp.String())
 	uuid, ok := result["uuid"].(string)
 	if !ok {
 		return "", errors.New("conversation UUID not found in response")
@@ -841,7 +843,7 @@ func (c *Client) SendMessageWithCreate(message string, stream bool, gc *gin.Cont
 		"model":                            model,
 		"include_conversation_preferences": true,
 		"paprika_mode":                     paprika,
-		"is_temporary":                     false,
+		"is_temporary":                     c.TemporaryChat,
 	}
 
 	conversationID := newConversationID()
@@ -921,7 +923,7 @@ func (c *Client) SendMessage(conversationID string, message string, stream bool,
 		"model":                            model,
 		"include_conversation_preferences": true,
 		"paprika_mode":                     paprika,
-		"is_temporary":                     false,
+		"is_temporary":                     c.TemporaryChat,
 	}
 	// Set up streaming response
 	reqBuilder := c.client.R().DisableAutoReadResponse().

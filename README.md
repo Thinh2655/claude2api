@@ -146,6 +146,7 @@ apiKey: "123"
 
 # Other configuration options...
 chatDelete: true
+temporaryChat: false
 maxChatHistoryLength: 10000
 noRolePrefix: false
 promptDisableArtifacts: false
@@ -165,7 +166,8 @@ If `config.yaml` doesn't exist, the application will use environment variables f
 | `ADDRESS` | Server address and port | `0.0.0.0:8080` |
 | `APIKEY` | API key for authentication | Required |
 | `PROXY` | HTTP proxy URL | Optional |
-| `CHAT_DELETE` | Whether to delete chat sessions after use | `true` |
+| `TEMPORARY_CHAT` | Request Claude incognito mode for new API conversations (including Mirror, excluding Gateway). Hides prompt previews in the dashboard. Independent of auto-delete. | `false` |
+| `CHAT_DELETE` | Request deletion of each new Claude conversation after a successful API response (including Mirror, excluding Gateway). Toggle under **Cài đặt → Lịch sử hội thoại**. Local changes update `.env`. Explicit process environment variables or `config.yaml` take precedence on restart. | `true` |
 | `MAX_CHAT_HISTORY_LENGTH` | Exceeding will text to file | `10000` |
 | `NO_ROLE_PREFIX` | Do not add role in every message | `false` |
 | `PROMPT_DISABLE_ARTIFACTS` | Add Prompt try to disable Artifacts | `false` |

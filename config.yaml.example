@@ -21,6 +21,7 @@ proxy: ""
 
 # Chat deletion setting (default: true)
 chatDelete: true
+temporaryChat: false
 
 # Maximum chat history length (default: 10000)
 maxChatHistoryLength: 10000

@@ -738,6 +738,44 @@ func MCPDeleteHandler(c *gin.Context) {
 	})
 }
 
+func TemporaryChatHandler(c *gin.Context) {
+	chatSetting(c, "temporaryChat", "TEMPORARY_CHAT", &config.ConfigInstance.TemporaryChat)
+}
+
+func ChatDeleteHandler(c *gin.Context) {
+	chatSetting(c, "chatDelete", "CHAT_DELETE", &config.ConfigInstance.ChatDelete)
+}
+
+func chatSetting(c *gin.Context, key, env string, setting *bool) {
+	cfg := config.ConfigInstance
+	if c.Request.Method == http.MethodGet {
+		cfg.RwMutx.RLock()
+		value := *setting
+		cfg.RwMutx.RUnlock()
+		c.JSON(http.StatusOK, gin.H{key: value})
+		return
+	}
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Enabled == nil {
+		c.JSON(http.StatusBadRequest, ErrorResponse{Error: "Cần truyền enabled là true hoặc false."})
+		return
+	}
+	cfg.RwMutx.Lock()
+	err := saveEnvLine(env, fmt.Sprintf("%t", *body.Enabled))
+	if err == nil {
+		*setting = *body.Enabled
+	}
+	cfg.RwMutx.Unlock()
+	if err != nil {
+		logger.Error("Failed to persist %s: %v", env, err)
+		c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "Không thể lưu " + env + " vào .env."})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{key: *body.Enabled})
+}
+
 // LastImageGetHandler returns whether only the last message's images are used
 func LastImageGetHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"onlyLastImage": config.ConfigInstance.OnlyLastImageEnabled()})

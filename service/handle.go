@@ -295,6 +295,8 @@ func MirrorChatHandler(c *gin.Context) {
 // Helper functions
 
 func parseAndValidateRequest(c *gin.Context) (*model.ChatCompletionRequest, error) {
+	// Keep the same privacy mode across account retries.
+	c.Set("TemporaryChat", config.ConfigInstance.TemporaryChatEnabled())
 	var req model.ChatCompletionRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -430,6 +432,7 @@ func handleChatRequest(c *gin.Context, session *config.SessionInfo, model string
 		return 0, false, ""
 	}
 	claudeClient := core.NewClientWithCookie(session.SessionKey, config.ConfigInstance.Proxy, model, session.ExtraCookie, session.DeviceID)
+	claudeClient.TemporaryChat = c.GetBool("TemporaryChat")
 	release, err := claudeClient.TryStartCompletion(c.Request.Context())
 	if err != nil {
 		return http.StatusServiceUnavailable, false, err.Error()
@@ -438,7 +441,10 @@ func handleChatRequest(c *gin.Context, session *config.SessionInfo, model string
 
 	// Capture the real user prompt for the dashboard before the big-context path
 	// below overwrites processor.Prompt with the "immerse yourself" instruction.
-	preview := firstUserText(processor)
+	var preview string
+	if !claudeClient.TemporaryChat {
+		preview = firstUserText(processor)
+	}
 	// Keep the original prompt intact when another account must retry.
 	prompt := processor.Prompt.String()
 
@@ -505,6 +511,7 @@ func handleChatRequest(c *gin.Context, session *config.SessionInfo, model string
 	// mirroring the browser payload (halves upstream requests per message).
 	// The call returns the real conversation ID it created, which ChatDelete
 	// cleanup must use (a guessed ID would delete nothing).
+	autoDelete := config.ConfigInstance.ChatDeleteEnabled()
 	conversationID, statusCode, err := claudeClient.SendMessageWithCreate(prompt, stream, c)
 	if err != nil {
 		logger.Error("Failed to send message: %v", err)
@@ -518,8 +525,13 @@ func handleChatRequest(c *gin.Context, session *config.SessionInfo, model string
 	}
 
 	// Clean up conversation if enabled
-	if config.ConfigInstance.ChatDelete {
-		go cleanupConversation(claudeClient, conversationID, 3)
+	if autoDelete {
+		if config.RemoteDashboard {
+			// Serverless runtimes may freeze background work after the handler returns.
+			cleanupConversation(claudeClient, conversationID, 3)
+		} else {
+			go cleanupConversation(claudeClient, conversationID, 3)
+		}
 	}
 
 	return statusCode, true, ""
@@ -529,7 +541,9 @@ func cleanupConversation(client *core.Client, conversationID string, retry int) 
 	for i := 0; i < retry; i++ {
 		if err := client.DeleteConversation(conversationID); err != nil {
 			logger.Error("Failed to delete conversation: %v", err)
-			time.Sleep(2 * time.Second)
+			if i+1 < retry {
+				time.Sleep(2 * time.Second)
+			}
 			continue
 		}
 		logger.Info("Successfully deleted conversation: %s", conversationID)

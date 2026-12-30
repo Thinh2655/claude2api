@@ -208,6 +208,32 @@ const keysPageHTML = `<!DOCTYPE html>
   </div>
 
   <div class="card" data-tab="settings">
+    <h2>Lịch sử hội thoại</h2>
+    <div class="switch-row">
+      <div>
+        <div id="temporaryChatLabel">Phiên tạm thời (Incognito)</div>
+        <div class="hint" id="temporaryChatHint">Yêu cầu Claude mở hội thoại mới ở chế độ ẩn danh cho API và Mirror. Dashboard vẫn hiển thị thống kê nhưng ẩn nội dung tin nhắn. Hoạt động độc lập với tự động xóa.</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="temporaryChatToggle" aria-labelledby="temporaryChatLabel" aria-describedby="temporaryChatHint" onchange="updateChatSetting('temporaryChat', true)" disabled>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="msg" id="temporaryChatMsg" role="status"></div>
+    <div class="switch-row">
+      <div>
+        <div id="chatDeleteLabel">Tự động xóa hội thoại trên Claude</div>
+        <div class="hint" id="chatDeleteHint">Sau mỗi phản hồi thành công, hệ thống sẽ yêu cầu Claude xóa toàn bộ hội thoại vừa tạo qua API, kể cả Mirror. Không ảnh hưởng đến Gateway, lịch sử cũ hoặc bản sao trên ứng dụng của bạn.</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="chatDeleteToggle" aria-labelledby="chatDeleteLabel" aria-describedby="chatDeleteHint" onchange="updateChatSetting('chatDelete', true)" disabled>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="msg" id="chatDeleteMsg" role="status"></div>
+  </div>
+
+  <div class="card" data-tab="settings">
     <h2>Cài đặt</h2>
     <div class="switch-row">
       <div>
@@ -713,6 +739,36 @@ async function saveTools(el) {
     msg.className = 'msg error';
   } finally {
     toolToggles.forEach(function(toggle) { toggle.disabled = false; });
+  }
+}
+
+async function updateChatSetting(key, save = false) {
+  const toggle = document.getElementById(key + 'Toggle');
+  const msg = document.getElementById(key + 'Msg');
+  const path = key === 'temporaryChat' ? 'temporary-chat' : 'chat-delete';
+  toggle.disabled = true;
+  msg.textContent = '';
+  try {
+    const res = await fetch('/keys/api/' + path, save
+      ? { method: 'POST', headers, body: JSON.stringify({ enabled: toggle.checked }) }
+      : { headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || typeof data[key] !== 'boolean') {
+      throw new Error(data.error || 'Vui lòng tải lại trang.');
+    }
+    toggle.checked = data[key];
+    toggle.disabled = false;
+    if (save) {
+      msg.className = 'msg success';
+      msg.textContent = 'Đã ' + (data[key] ? 'bật' : 'tắt') + (key === 'temporaryChat' ? ' phiên tạm thời.' : ' tự động xóa hội thoại.');
+    }
+  } catch (e) {
+    if (save) {
+      toggle.checked = !toggle.checked;
+      toggle.disabled = false;
+    }
+    msg.className = 'msg error';
+    msg.textContent = (save ? 'Không thể lưu. ' : 'Không thể tải cài đặt. ') + e.message;
   }
 }
 
@@ -1650,6 +1706,8 @@ function initKeysTable() {
 initKeysTable();
 loadKeys();
 loadTools();
+updateChatSetting('temporaryChat');
+updateChatSetting('chatDelete');
 loadLastImage();
 loadMCP();
 initMCPForm();
