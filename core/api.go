@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	fastjson "github.com/goccy/go-json"
 	"github.com/google/uuid"
 	"github.com/imroc/req/v3"
 	tls "github.com/refraction-networking/utls"
@@ -561,22 +562,46 @@ func NewClient(sessionKey string, proxy string, model string) *Client {
 	return NewClientWithCookie(sessionKey, proxy, model, "", "")
 }
 
+var sessionTransports = struct {
+	sync.Mutex
+	pool map[[32]byte]*req.Transport
+}{pool: make(map[[32]byte]*req.Transport)}
+
+// Only share connections. Each request keeps its own cookie jar and headers.
+func sessionTransport(sessionKey, proxy string) *req.Transport {
+	key := sha256.Sum256([]byte(sessionKey + "\x00" + proxy))
+	sessionTransports.Lock()
+	defer sessionTransports.Unlock()
+	pool := sessionTransports.pool
+	if transport := pool[key]; transport != nil {
+		return transport
+	}
+	if len(pool) >= 128 {
+		for old, transport := range pool {
+			delete(pool, old)
+			transport.CloseIdleConnections()
+			break
+		}
+	}
+	base := req.C().ImpersonateChrome().SetTLSFingerprint(tls.HelloChrome_133)
+	base.GetTLSClientConfig() // initialize before concurrent handshakes
+	base.Transport.SetResponseHeaderTimeout(120 * time.Second)
+	if proxy != "" {
+		base.SetProxyURL(proxy)
+	}
+	pool[key] = base.Transport
+	return base.Transport
+}
+
 // NewClientWithCookie is NewClient plus an optional raw browser Cookie header
 // (cf, routingHint, …) and the matching anthropic device id for that browser.
 // Empty cookie means only sessionKey(s) are sent; empty deviceID falls back to
 // the per-session stable id so the upstream still sees a consistent device.
 func NewClientWithCookie(sessionKey string, proxy string, model string, cookie string, deviceID string) *Client {
-	// ImpersonateChrome() defaults to the utls Chrome 120 TLS fingerprint,
-	// which lags the current Chrome major version signed by actual browsers and
-	// can read as an older/emulated client. Override it with the newest client
-	// hello available in utls (Chrome 133) to keep the TLS profile fresh.
-	client := req.C().ImpersonateChrome().SetTLSFingerprint(tls.HelloChrome_133).SetTimeout(time.Minute * 30)
-	// claude.ai often takes >10s to respond under load; a short header timeout
-	// causes intermittent request timeouts
-	client.Transport.SetResponseHeaderTimeout(time.Second * 120)
-	if proxy != "" {
-		client.SetProxyURL(proxy)
-	}
+	client := req.C().ImpersonateChrome().SetTimeout(time.Minute * 30)
+	// req.Client.Transport also stores mutable headers and cookies. Only
+	// replace the underlying net/http round tripper, never that field.
+	client.GetClient().Transport = sessionTransport(sessionKey, proxy)
 	// Set common headers - anthropic-device-id and the datadog trace headers
 	// mirror what a real browser session sends; without them claude.ai treats
 	// requests as bot traffic with much stricter rate limits.
@@ -1047,7 +1072,7 @@ func (c *Client) HandleResponse(body io.ReadCloser, stream bool, gc *gin.Context
 	toolFilter := &model.StreamToolFilter{Disabled: c.toolsDisabled}
 	// pendingJSON accumulates a tool_use input_json_delta object until it parses
 	// as a complete JSON object, so we can extract the code field intact.
-	pendingJSON := ""
+	var pendingJSON bytes.Buffer
 	skipToolCode := false
 	toolLogEmitted := false
 	// newTextBlock is set when a new upstream text block starts, so its first
@@ -1056,7 +1081,7 @@ func (c *Client) HandleResponse(body io.ReadCloser, stream bool, gc *gin.Context
 	// Diagnostic: count the upstream event types, so a 200 with no usable
 	// content (dashboard shows Out ↓ = 0) can be traced to an unhandled delta
 	// type without re-enabling the full SSE dump.
-	seenTypes := map[string]int{}
+	seenTypes := map[[2]string]int{}
 	// claude.ai never reports token counts, so estimate the output side from the
 	// assembled text. Deferred so it also fires on the early client-disconnect
 	// return, which would otherwise leave the dashboard showing Out ↓ = 0 even
@@ -1064,6 +1089,7 @@ func (c *Client) HandleResponse(body io.ReadCloser, stream bool, gc *gin.Context
 	defer func() {
 		gc.Set("CompletionTokens", utils.EstimateCompletionTokens(res_all_text.String(), res_reasoning_text.String()))
 	}()
+	var event ResponseEvent
 scan:
 	for scanner.Scan() {
 		select {
@@ -1080,13 +1106,9 @@ scan:
 			continue
 		}
 		data := line[6:]
-		var event ResponseEvent
-		if err := json.Unmarshal(data, &event); err == nil {
-			key := event.Type
-			if event.Delta.Type != "" {
-				key += "/" + event.Delta.Type
-			}
-			seenTypes[key]++
+		event = ResponseEvent{}
+		if err := fastjson.Unmarshal(data, &event); err == nil {
+			seenTypes[[2]string{event.Type, event.Delta.Type}]++
 
 			if event.Type != "ping" {
 				timer.Reset(idleTimeout)
@@ -1112,7 +1134,7 @@ scan:
 					body.Close()
 					break scan
 				}
-				pendingJSON = ""
+				pendingJSON.Reset()
 				toolLogEmitted = false
 				skipToolCode = event.ContentBlock.Type == "tool_use" && isSilentCodeTool(event.ContentBlock.Name)
 				if event.ContentBlock.Type == "text" {
@@ -1125,9 +1147,9 @@ scan:
 				// Flush any tool_use input still pending at block end. By now
 				// the object should parse; if it does and carries a code field,
 				// stream that. Otherwise drop the metadata.
-				if pendingJSON != "" && !skipToolCode {
+				if pendingJSON.Len() > 0 && !skipToolCode {
 					var input toolUseInput
-					if err := json.Unmarshal([]byte(pendingJSON), &input); err == nil {
+					if err := json.Unmarshal(pendingJSON.Bytes(), &input); err == nil {
 						code := input.FileText
 						if code == "" {
 							code = input.WidgetCode
@@ -1149,7 +1171,7 @@ scan:
 						}
 					}
 				}
-				pendingJSON = ""
+				pendingJSON.Reset()
 				languageStr = "md"
 				skipToolCode = false
 				if partial_json_shown {
@@ -1213,9 +1235,13 @@ scan:
 				// metadata. Fragments can split escapes and multibyte chars, so we
 				// accumulate until the object parses and then stream the code field
 				// value (decoded, UTF-8 and quotes intact).
-				pendingJSON += event.Delta.PartialJSON
+				pendingJSON.WriteString(event.Delta.PartialJSON)
+				// A tool input object cannot finish before its closing brace.
+				if !strings.HasSuffix(strings.TrimRight(event.Delta.PartialJSON, " \t\r\n"), "}") {
+					continue
+				}
 				var input toolUseInput
-				if err := json.Unmarshal([]byte(pendingJSON), &input); err != nil {
+				if err := json.Unmarshal(pendingJSON.Bytes(), &input); err != nil {
 					// Object not complete yet (cut mid-escape/multibyte) — wait.
 					continue
 				}
@@ -1232,7 +1258,7 @@ scan:
 					}
 				}
 				if skipToolCode {
-					pendingJSON = ""
+					pendingJSON.Reset()
 					continue
 				}
 				// Pick the code field present in this tool input.
@@ -1246,7 +1272,7 @@ scan:
 				if code == "" {
 					// No code field — this is a non-code tool (read_me, web_search
 					// params, …): drop the metadata entirely.
-					pendingJSON = ""
+					pendingJSON.Reset()
 					continue
 				}
 				out := code
@@ -1257,7 +1283,7 @@ scan:
 					partial_json_shown = true
 				}
 				res_all_text.WriteString(out)
-				pendingJSON = ""
+				pendingJSON.Reset()
 				if stream {
 					model.ReturnOpenAIResponse(out, stream, gc)
 				}
